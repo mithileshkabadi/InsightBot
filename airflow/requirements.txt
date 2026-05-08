@@ -1,0 +1,4 @@
+gspread>=6,<7
+google-auth>=2,<3
+openpyxl==3.1.5
+psycopg2-binary==2.9.12

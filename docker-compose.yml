@@ -1,0 +1,115 @@
+services:
+  postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+      POSTGRES_DB: ecommerce
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d ecommerce"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+    - postgres_data:/var/lib/postgresql/data
+
+  superset:
+    image: apache/superset
+    user: root
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SUPERSET_SECRET_KEY: "something_secure"
+    ports:
+      - "8088:8088"
+    volumes:
+      - superset_home:/app/superset_home
+    command: >
+      /bin/bash -c "
+      pip install --target /app/.venv/lib/python3.10/site-packages psycopg2-binary &&
+      superset db upgrade &&
+      superset fab create-admin \
+        --username admin \
+        --firstname Admin \
+        --lastname User \
+        --email admin@example.com \
+        --password admin || true &&
+      superset init &&
+      superset run -h 0.0.0.0 -p 8088
+      "
+  etl:
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ecommerce
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    volumes:
+      - ./scripts:/app
+      - /Users/mithileshkabadi/Downloads/elementary-count-tracker-98af42b0ea45.json:/credentials/google-service-account.json:ro
+    working_dir: /app
+    command: ["sleep", "infinity"]
+
+  airflow:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: America/New_York
+      AIRFLOW__WEBSERVER__SECRET_KEY: "something_secure"
+      AIRFLOW_ADMIN_USERNAME: admin
+      AIRFLOW_ADMIN_PASSWORD: admin
+      AIRFLOW_ADMIN_EMAIL: admin@example.com
+      ETL_SCHEDULE_CRON: "0 8,20 * * *"
+      DATA_SOURCE: google_sheets
+      GOOGLE_SHEET_ID: 1XziWlrq9xNFZsn8Lqumzt0SJXXL6tnWRiOLb3GdcrqM
+      GOOGLE_SHEET_GID: 0
+      GOOGLE_SERVICE_ACCOUNT_FILE: /credentials/google-service-account.json
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ecommerce
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+      - /Users/mithileshkabadi/Downloads/elementary-count-tracker-98af42b0ea45.json:/credentials/google-service-account.json:ro
+      - airflow_home:/opt/airflow
+    command: >
+      bash -c "
+      airflow db migrate &&
+      (airflow users create
+        --username $${AIRFLOW_ADMIN_USERNAME}
+        --firstname Admin
+        --lastname User
+        --role Admin
+        --email $${AIRFLOW_ADMIN_EMAIL}
+        --password $${AIRFLOW_ADMIN_PASSWORD}
+      || airflow users reset-password
+        --username $${AIRFLOW_ADMIN_USERNAME}
+        --password $${AIRFLOW_ADMIN_PASSWORD}) &&
+      airflow scheduler &
+      exec airflow webserver --port 8080
+      "
+
+volumes:
+  postgres_data:
+  superset_home:
+  airflow_home:
