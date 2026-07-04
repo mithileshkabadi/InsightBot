@@ -2,114 +2,120 @@ services:
   postgres:
     image: postgres:13
     environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: admin
-      POSTGRES_DB: ecommerce
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      POSTGRES_DB: ${POSTGRES_DB:-ecommerce}
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U admin -d ecommerce"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-admin} -d ${POSTGRES_DB:-ecommerce}"]
       interval: 5s
       timeout: 5s
       retries: 5
     volumes:
-    - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql/data
 
-  superset:
-    image: apache/superset
-    user: root
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      SUPERSET_SECRET_KEY: "something_secure"
-    ports:
-      - "8088:8088"
-    volumes:
-      - superset_home:/app/superset_home
-    command: >
-      /bin/bash -c "
-      pip install --target /app/.venv/lib/python3.10/site-packages psycopg2-binary &&
-      superset db upgrade &&
-      superset fab create-admin \
-        --username admin \
-        --firstname Admin \
-        --lastname User \
-        --email admin@example.com \
-        --password admin || true &&
-      superset init &&
-      superset run -h 0.0.0.0 -p 8088
-      "
-  etl:
+  api:
     build:
       context: .
-      dockerfile: scripts/Dockerfile
+      dockerfile: Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      DOMAIN: ${DOMAIN:-attendance}
+      DATA_SOURCE: ${DATA_SOURCE:-google_sheets_public}
+      EXCEL_FILE_PATH: ${EXCEL_FILE_PATH:-data/StudentData.xlsx}
+      GOOGLE_SHEET_ID: ${GOOGLE_SHEET_ID:-1XziWlrq9xNFZsn8Lqumzt0SJXXL6tnWRiOLb3GdcrqM}
+      GOOGLE_SHEET_GID: ${GOOGLE_SHEET_GID:-0}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${GOOGLE_SERVICE_ACCOUNT_JSON:-}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      POSTGRES_DB: ecommerce
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: admin
-    volumes:
-      - ./scripts:/app
-      - /Users/mithileshkabadi/Downloads/elementary-count-tracker-98af42b0ea45.json:/credentials/google-service-account.json:ro
-    working_dir: /app
-    command: ["sleep", "infinity"]
+      POSTGRES_DB: ${POSTGRES_DB:-ecommerce}
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      USE_LLM: ${USE_LLM:-true}
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:1b}
+      USE_RAG: ${USE_RAG:-true}
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+      CHROMA_COLLECTION: ${CHROMA_COLLECTION:-attendance_summaries}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+    ports:
+      - "8000:8000"
 
-  airflow:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: analytics_frontend
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000
+    depends_on:
+      - api
+
+  ollama:
+    image: ollama/ollama
+    container_name: analytics_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+  chroma:
+    image: chromadb/chroma
+    container_name: analytics_chroma
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+
+  prefect-server:
+    image: prefecthq/prefect:3-latest
+    container_name: analytics_prefect_server
+    ports:
+      - "4200:4200"
+    command: prefect server start --host 0.0.0.0
+    environment:
+      PREFECT_SERVER_API_HOST: 0.0.0.0
+
+  prefect-worker:
     build:
       context: .
-      dockerfile: airflow/Dockerfile
+      dockerfile: Dockerfile
+    container_name: analytics_prefect_worker
     depends_on:
-      postgres:
-        condition: service_healthy
+      - prefect-server
+      - postgres
+      - api
+      - chroma
+      - ollama
+    env_file:
+      - .env
     environment:
-      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
-      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
-      AIRFLOW__CORE__DEFAULT_TIMEZONE: America/New_York
-      AIRFLOW__WEBSERVER__SECRET_KEY: "something_secure"
-      AIRFLOW_ADMIN_USERNAME: admin
-      AIRFLOW_ADMIN_PASSWORD: admin
-      AIRFLOW_ADMIN_EMAIL: admin@example.com
-      ETL_SCHEDULE_CRON: "0 8,20 * * *"
-      DATA_SOURCE: google_sheets
-      GOOGLE_SHEET_ID: 1XziWlrq9xNFZsn8Lqumzt0SJXXL6tnWRiOLb3GdcrqM
-      GOOGLE_SHEET_GID: 0
-      GOOGLE_SERVICE_ACCOUNT_FILE: /credentials/google-service-account.json
+      PREFECT_API_URL: http://prefect-server:4200/api
+      DOMAIN: ${DOMAIN:-attendance}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      POSTGRES_DB: ecommerce
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: admin
-    ports:
-      - "8080:8080"
-    volumes:
-      - ./dags:/opt/airflow/dags
-      - ./scripts:/opt/airflow/scripts
-      - /Users/mithileshkabadi/Downloads/elementary-count-tracker-98af42b0ea45.json:/credentials/google-service-account.json:ro
-      - airflow_home:/opt/airflow
+      OLLAMA_HOST: http://ollama:11434
+      CHROMA_HOST: chroma
+      CHROMA_PORT: 8000
+      USE_RAG: ${USE_RAG:-true}
+      USE_LLM: ${USE_LLM:-true}
+      ORCHESTRATION_DOMAIN: ${ORCHESTRATION_DOMAIN:-attendance}
+      ORCHESTRATION_REBUILD_RAG: ${ORCHESTRATION_REBUILD_RAG:-true}
+      ORCHESTRATION_API_HEALTH_URL: http://api:8000/health
     command: >
-      bash -c "
-      airflow db migrate &&
-      (airflow users create
-        --username $${AIRFLOW_ADMIN_USERNAME}
-        --firstname Admin
-        --lastname User
-        --role Admin
-        --email $${AIRFLOW_ADMIN_EMAIL}
-        --password $${AIRFLOW_ADMIN_PASSWORD}
-      || airflow users reset-password
-        --username $${AIRFLOW_ADMIN_USERNAME}
-        --password $${AIRFLOW_ADMIN_PASSWORD}) &&
-      airflow scheduler &
-      exec airflow webserver --port 8080
-      "
+      sh -c "until python -c 'import requests; requests.get(\"http://prefect-server:4200/api/health\", timeout=5).raise_for_status()'; do
+      sleep 2;
+      done;
+      prefect work-pool create analytics-pool --type process || true;
+      prefect worker start --pool analytics-pool --type process"
 
 volumes:
   postgres_data:
-  superset_home:
-  airflow_home:
+  ollama_data:
+  chroma_data:
